@@ -589,9 +589,9 @@ app.use((err, _req, res, next) => {
   return next(err);
 });
 
-// Serve built React frontend in production
+// Serve built React frontend in production (local / non-Vercel hosts)
 const distDir = path.join(__dirname, 'dist');
-if (fs.existsSync(distDir)) {
+if (!process.env.VERCEL && fs.existsSync(distDir)) {
   app.use(express.static(distDir));
   app.get('*', (req, res, next) => {
     if (req.path.startsWith('/api/')) {
@@ -599,17 +599,13 @@ if (fs.existsSync(distDir)) {
     }
     return res.sendFile(path.join(distDir, 'index.html'));
   });
-} else {
-  app.get('/', (_req, res) => {
-    res.type('text/plain').send('Frontend build not found. Run `npm run build` first, or use `npm run dev`.');
+}
+
+// Start HTTP server only when running standalone (not on Vercel serverless)
+if (!process.env.VERCEL) {
+  app.listen(PORT, HOST, () => {
+    console.log(`Talamai server running at http://${HOST}:${PORT}`);
   });
 }
 
-app.use('/api/*', (_req, res) => {
-  res.status(404).json({ code: 'NOT_FOUND', message: 'API route not found.' });
-});
-
-app.listen(PORT, HOST, () => {
-  const { provider, model } = getProviderConfig();
-  console.log(`Server listening on http://localhost:${PORT} (provider: ${provider}, model: ${model || 'unset'})`);
-});
+export default app;
