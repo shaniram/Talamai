@@ -1,10 +1,15 @@
 # ᱛᱟᱞᱟᱢᱟᱭ · Talamai
 
-A responsive, accessible, aesthetically refined **Santali AI chat** website powered by the **Gemini API** (with optional **NVIDIA API** support), called strictly from the Node.js backend.
+A responsive, accessible, aesthetically refined **Santali AI chat** website powered by **NVIDIA Nemotron Free API** (with optional **Gemini API** fallback), called strictly from the Node.js backend.
 
 ## Highlights
 
 - **Multilingual input, Santali-only output**: Accepts messages in Santali (**Ol Chiki** or **Roman**), **English**, **Bengali (বাংলা)**, or **Hindi (हिन्दी)**. Every reply is returned strictly in Santali as structured JSON (`{"olchiki": "...", "roman": "..."}`) with matching meaning and wording.
+- **NVIDIA Nemotron Free API features**:
+  - **Model selector**: Switch between curated free models (`Super VL 120B` for vision + thinking, `Ultra 550B` for deep reasoning, and `Lightning 30B` for fast chat)
+  - **Image understanding (Vision)**: Upload or paste screenshots/photos (`PNG`, `JPEG`, `WebP`, `GIF` up to 4 MB) and ask questions about them in Santali (`Super VL 120B`)
+  - **Thinking mode**: Toggle step-by-step reasoning (`On / Off`) and expand the collapsible `ᱩᱭᱦᱟᱹᱨ ᱧᱮᱞ ᱢᱮ · Show thinking` trace inside replies
+  - **Stop generating**: Cancel long responses cleanly anytime
 - **Refined Santal-inspired UI**: Minimal layout with subtle *Sohrai* geometric motifs, warm terracotta, forest green, and off-white palette in both **Light** and **Dark** modes.
 - **Self-hosted multilingual typography**: Locally bundled `Noto Sans Ol Chiki`, `Inter`, `Noto Sans Bengali`, and `Noto Sans Devanagari` fonts with adjustable text size (`A-` / `A` / `A+` / `A++`).
 - **Complete feature set**:
@@ -23,16 +28,20 @@ A responsive, accessible, aesthetically refined **Santali AI chat** website powe
    ```
 
 2. **Configure environment variables**
+   Get a free prototyping key from [NVIDIA Build](https://build.nvidia.com) (starts with `nvapi-`), then:
    ```bash
    cp .env.example .env
    ```
    ```env
-   AI_PROVIDER=gemini
-   GEMINI_API_KEY=your_gemini_api_key_here
-   GEMINI_MODEL=gemini-3.8-flash
+   AI_PROVIDER=nvidia
+   NVIDIA_API_KEY=nvapi-your_key_here
+   NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1
+   NVIDIA_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b
+   NVIDIA_ENABLE_THINKING=true
+   NVIDIA_MAX_TOKENS=4096
    PORT=8080
    ```
-   *(Optional NVIDIA API support: set `AI_PROVIDER=nvidia`, `NVIDIA_API_KEY`, `NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1`, and `NVIDIA_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b`.)*
+   *(Optional Gemini API support: set `AI_PROVIDER=gemini`, `GEMINI_API_KEY`, and `GEMINI_MODEL=gemini-3.8-flash`.)*
    > Never commit `.env` or expose API keys to the frontend. All model calls happen exclusively in `server.js`.
 
 3. **Build & run**

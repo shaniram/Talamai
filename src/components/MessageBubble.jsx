@@ -1,16 +1,16 @@
 import React, { useState, useCallback } from 'react';
-import { Copy, Check } from 'lucide-react';
+import { Copy, Check, Brain, ChevronDown, ChevronUp } from 'lucide-react';
 import { UI_TEXT } from '../data/i18n.js';
 import { SantalEmblem, DiamondDivider } from './SantalMotifs.jsx';
 
 export function MessageBubble({ message, displayMode }) {
   const [copiedKey, setCopiedKey] = useState(null);
+  const [thinkingOpen, setThinkingOpen] = useState(false);
 
   const handleCopy = useCallback(async (text, key) => {
     try {
       await navigator.clipboard.writeText(text);
     } catch {
-      // Fallback for restricted clipboard contexts
       const textarea = document.createElement('textarea');
       textarea.value = text;
       textarea.setAttribute('readonly', '');
@@ -36,7 +36,16 @@ export function MessageBubble({ message, displayMode }) {
           <span>{UI_TEXT.youLabel.roman}</span>
         </div>
         <div className="msg-bubble-user">
-          <p className="msg-user-text">{message.text}</p>
+          {message.image && (
+            <div className="msg-user-image-wrap">
+              <img
+                src={message.image}
+                alt={message.imageName || 'Uploaded image'}
+                className="msg-user-image"
+              />
+            </div>
+          )}
+          {message.text && <p className="msg-user-text">{message.text}</p>}
         </div>
       </article>
     );
@@ -45,6 +54,7 @@ export function MessageBubble({ message, displayMode }) {
   const showOlChiki = displayMode === 'both' || displayMode === 'olchiki';
   const showRoman = displayMode === 'both' || displayMode === 'roman';
   const combinedText = `${UI_TEXT.blockLabels.olchiki.olchiki}:\n${message.olchiki}\n\n${UI_TEXT.blockLabels.roman.roman}:\n${message.roman}`;
+  const shortModel = message.model ? message.model.split('/').pop() : '';
 
   return (
     <article className="msg-row msg-row-assistant" aria-label="Santali reply">
@@ -56,6 +66,31 @@ export function MessageBubble({ message, displayMode }) {
       </div>
 
       <div className="msg-card-assistant">
+        {message.thinking && (
+          <div className="thinking-trace-wrap">
+            <button
+              type="button"
+              className="thinking-trace-toggle"
+              onClick={() => setThinkingOpen((open) => !open)}
+              aria-expanded={thinkingOpen}
+            >
+              <Brain size={14} aria-hidden="true" />
+              <span className="font-olchiki">
+                {thinkingOpen ? UI_TEXT.controls.hideThinking.olchiki : UI_TEXT.controls.showThinking.olchiki}
+              </span>
+              <span className="thinking-trace-roman">
+                · {thinkingOpen ? UI_TEXT.controls.hideThinking.roman : UI_TEXT.controls.showThinking.roman}
+              </span>
+              {thinkingOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
+            {thinkingOpen && (
+              <div className="thinking-trace-body">
+                <p>{message.thinking}</p>
+              </div>
+            )}
+          </div>
+        )}
+
         {showOlChiki && (
           <div className="script-block script-block-olchiki">
             <div className="script-block-header">
@@ -110,22 +145,25 @@ export function MessageBubble({ message, displayMode }) {
           </div>
         )}
 
-        {displayMode === 'both' && (
+        {(displayMode === 'both' || shortModel) && (
           <div className="msg-card-footer">
-            <button
-              type="button"
-              className={`copy-both-btn ${copiedKey === 'both' ? 'copied' : ''}`}
-              onClick={() => handleCopy(combinedText, 'both')}
-              aria-label="Copy both Ol Chiki and Roman replies"
-            >
-              {copiedKey === 'both' ? <Check size={13} /> : <Copy size={13} />}
-              <span className="font-olchiki">
-                {copiedKey === 'both' ? UI_TEXT.controls.copied.olchiki : UI_TEXT.controls.copyBoth.olchiki}
-              </span>
-              <span className="copy-both-roman">
-                · {copiedKey === 'both' ? UI_TEXT.controls.copied.roman : UI_TEXT.controls.copyBoth.roman}
-              </span>
-            </button>
+            {shortModel && <span className="model-meta-tag">{shortModel}</span>}
+            {displayMode === 'both' && (
+              <button
+                type="button"
+                className={`copy-both-btn ${copiedKey === 'both' ? 'copied' : ''}`}
+                onClick={() => handleCopy(combinedText, 'both')}
+                aria-label="Copy both Ol Chiki and Roman replies"
+              >
+                {copiedKey === 'both' ? <Check size={13} /> : <Copy size={13} />}
+                <span className="font-olchiki">
+                  {copiedKey === 'both' ? UI_TEXT.controls.copied.olchiki : UI_TEXT.controls.copyBoth.olchiki}
+                </span>
+                <span className="copy-both-roman">
+                  · {copiedKey === 'both' ? UI_TEXT.controls.copied.roman : UI_TEXT.controls.copyBoth.roman}
+                </span>
+              </button>
+            )}
           </div>
         )}
       </div>

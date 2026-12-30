@@ -14,13 +14,41 @@ const HOST = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
 
 const MAX_MESSAGE_LENGTH = 4000;
 const MAX_HISTORY_TURNS = 20;
+const MAX_IMAGE_DATA_URL_LENGTH = 6 * 1024 * 1024; // ~4.5 MB decoded image
+const IMAGE_DATA_URL_REGEX = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
 const DEFAULT_NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
 const DEFAULT_NVIDIA_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+
+// Curated free-tier NVIDIA Nemotron models (https://build.nvidia.com)
+const NEMOTRON_MODELS = [
+  {
+    id: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    label: 'Super VL 120B',
+    description: 'Vision + Thinking',
+    supportsVision: true,
+    supportsThinking: true,
+  },
+  {
+    id: 'nvidia/nemotron-3-ultra-550b-a55b',
+    label: 'Ultra 550B',
+    description: 'Deep Reasoning',
+    supportsVision: false,
+    supportsThinking: true,
+  },
+  {
+    id: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+    label: 'Lightning 30B',
+    description: 'Fast Chat',
+    supportsVision: false,
+    supportsThinking: true,
+  },
+];
 
 const SYSTEM_INSTRUCTION = `You are Talamai (ᱛᱟᱞᱟᱢᱟᱭ), a warm, respectful, helpful AI conversational companion for the Santali language community.
 
 STRICT LANGUAGE & OUTPUT RULES:
-1. Input Languages: Understand user messages written in Santali (Ol Chiki script or Roman script), English, Bengali (বাংলা), or Hindi (हिन्दी), including mixed-language messages.
+1. Input Languages: Understand user messages written in Santali (Ol Chiki script or Roman script), English, Bengali (বাংলা), or Hindi (हिन्दी), including mixed-language messages. If an image is attached, carefully observe the image and describe or answer questions about it in Santali.
 2. Reply Language: ALWAYS reply in Santali ONLY — regardless of which language the user wrote in. Do NOT reply in English, Bengali, or Hindi sentences.
 3. Exact Dual-Script JSON Output: Always return ONLY a valid JSON object matching this exact structure (no markdown code fences, no extra prose):
    {"olchiki": "...", "roman": "..."}
@@ -53,7 +81,7 @@ const GEMINI_RESPONSE_SCHEMA = {
 };
 
 app.disable('x-powered-by');
-app.use(express.json({ limit: '64kb' }));
+app.use(express.json({ limit: '8mb' }));
 
 // Security headers & optional CORS (for GitHub Pages or separate frontend host)
 const allowedOrigins = (process.env.CORS_ALLOWED_ORIGIN || '')
@@ -91,12 +119,12 @@ function getProviderConfig() {
 
   let provider = explicitProvider;
   if (provider !== 'nvidia' && provider !== 'gemini') {
-    if (geminiKey) {
-      provider = 'gemini';
-    } else if (nvidiaKey) {
+    if (nvidiaKey) {
       provider = 'nvidia';
-    } else {
+    } else if (geminiKey) {
       provider = 'gemini';
+    } else {
+      provider = 'nvidia';
     }
   }
 
@@ -106,14 +134,31 @@ function getProviderConfig() {
       apiKey: geminiKey,
       model: geminiModel,
       baseUrl: null,
+      models: [],
     };
   }
+
+  // Ensure any custom env-configured NVIDIA_MODEL is included in the allowlist
+  const hasDefaultInList = NEMOTRON_MODELS.some((m) => m.id === nvidiaModel);
+  const models = hasDefaultInList
+    ? NEMOTRON_MODELS
+    : [
+        {
+          id: nvidiaModel,
+          label: nvidiaModel.split('/').pop() || nvidiaModel,
+          description: 'Custom Model',
+          supportsVision: /vl|vision|omni/i.test(nvidiaModel),
+          supportsThinking: true,
+        },
+        ...NEMOTRON_MODELS,
+      ];
 
   return {
     provider: 'nvidia',
     apiKey: nvidiaKey,
     model: nvidiaModel,
     baseUrl: nvidiaBaseUrl,
+    models,
   };
 }
 
@@ -121,6 +166,15 @@ function getProviderConfig() {
 function parseDualScriptResponse(rawText) {
   if (!rawText || typeof rawText !== 'string') {
     throw new Error('EMPTY_MODEL_RESPONSE');
+  }
+
+  let inlineThinking = '';
+  const thinkMatches = rawText.match(/<think>([\s\S]*?)<\/think>/gi);
+  if (thinkMatches) {
+    inlineThinking = thinkMatches
+      .map((block) => block.replace(/<\/?think>/gi, '').trim())
+      .filter(Boolean)
+      .join('\n\n');
   }
 
   let cleaned = rawText
@@ -153,26 +207,69 @@ function parseDualScriptResponse(rawText) {
     throw new Error('INCOMPLETE_JSON_RESPONSE');
   }
 
-  return { olchiki, roman };
+  return { olchiki, roman, inlineThinking };
+}
+
+function validateImageDataUrl(imageDataUrl) {
+  if (!imageDataUrl) return null;
+  if (typeof imageDataUrl !== 'string') {
+    const err = new Error('Invalid image attachment.');
+    err.code = 'INVALID_IMAGE';
+    err.status = 400;
+    throw err;
+  }
+  if (imageDataUrl.length > MAX_IMAGE_DATA_URL_LENGTH) {
+    const err = new Error('Image attachment exceeds maximum allowed size (~4 MB).');
+    err.code = 'IMAGE_TOO_LARGE';
+    err.status = 400;
+    throw err;
+  }
+  const match = imageDataUrl.match(IMAGE_DATA_URL_REGEX);
+  if (!match) {
+    const err = new Error('Unsupported image format. Please use PNG, JPEG, WebP, or GIF.');
+    err.code = 'INVALID_IMAGE';
+    err.status = 400;
+    throw err;
+  }
+  return {
+    dataUrl: imageDataUrl,
+    mimeType: `image/${match[1]}`,
+    base64Data: imageDataUrl.slice(imageDataUrl.indexOf(',') + 1),
+  };
 }
 
 // Call NVIDIA OpenAI-compatible chat completions API strictly from backend
-async function callNvidiaChat({ apiKey, baseUrl, model, sanitizedHistory, userMessage }) {
+async function callNvidiaChat({
+  apiKey,
+  baseUrl,
+  model,
+  sanitizedHistory,
+  userMessage,
+  image,
+  enableThinking,
+}) {
   const endpoint = `${baseUrl.replace(/\/+$/, '')}/chat/completions`;
+
+  const userContent = image
+    ? [
+        { type: 'text', text: userMessage },
+        { type: 'image_url', image_url: { url: image.dataUrl } },
+      ]
+    : userMessage;
+
   const messages = [
     { role: 'system', content: SYSTEM_INSTRUCTION },
     ...sanitizedHistory.map((item) => ({
       role: item.role === 'model' ? 'assistant' : 'user',
       content: item.text,
     })),
-    { role: 'user', content: userMessage },
+    { role: 'user', content: userContent },
   ];
 
   const temperatureEnv = Number(process.env.AI_TEMPERATURE);
   const temperature = Number.isFinite(temperatureEnv) ? temperatureEnv : 0.6;
   const maxTokensEnv = Number(process.env.NVIDIA_MAX_TOKENS);
   const maxTokens = Number.isFinite(maxTokensEnv) && maxTokensEnv > 0 ? maxTokensEnv : 4096;
-  const enableThinking = process.env.NVIDIA_ENABLE_THINKING !== 'false';
 
   const response = await fetch(endpoint, {
     method: 'POST',
@@ -187,11 +284,11 @@ async function callNvidiaChat({ apiKey, baseUrl, model, sanitizedHistory, userMe
       top_p: 0.95,
       max_tokens: maxTokens,
       chat_template_kwargs: {
-        enable_thinking: enableThinking,
+        enable_thinking: Boolean(enableThinking),
       },
       stream: false,
     }),
-    signal: AbortSignal.timeout(60000),
+    signal: AbortSignal.timeout(75000),
   });
 
   if (!response.ok) {
@@ -208,16 +305,35 @@ async function callNvidiaChat({ apiKey, baseUrl, model, sanitizedHistory, userMe
   }
 
   const data = await response.json();
-  const content = data?.choices?.[0]?.message?.content;
+  const messageObj = data?.choices?.[0]?.message || {};
+  const content = messageObj.content;
+  const reasoningContent =
+    typeof messageObj.reasoning_content === 'string' ? messageObj.reasoning_content.trim() : '';
+
   const rawText = Array.isArray(content)
     ? content.map((part) => (typeof part === 'string' ? part : part?.text || '')).join('')
     : content;
 
-  return parseDualScriptResponse(rawText);
+  const parsed = parseDualScriptResponse(rawText);
+  const thinking = reasoningContent || parsed.inlineThinking || '';
+
+  return {
+    olchiki: parsed.olchiki,
+    roman: parsed.roman,
+    thinking: thinking ? thinking.slice(0, 6000) : '',
+    model,
+  };
 }
 
 // Call Gemini API strictly from backend
-async function callGeminiChat({ apiKey, model, sanitizedHistory, userMessage }) {
+async function callGeminiChat({ apiKey, model, sanitizedHistory, userMessage, image }) {
+  const userParts = image
+    ? [
+        { text: userMessage },
+        { inlineData: { mimeType: image.mimeType, data: image.base64Data } },
+      ]
+    : [{ text: userMessage }];
+
   const contents = [
     ...sanitizedHistory.map((item) => ({
       role: item.role,
@@ -225,7 +341,7 @@ async function callGeminiChat({ apiKey, model, sanitizedHistory, userMessage }) 
     })),
     {
       role: 'user',
-      parts: [{ text: userMessage }],
+      parts: userParts,
     },
   ];
 
@@ -242,41 +358,54 @@ async function callGeminiChat({ apiKey, model, sanitizedHistory, userMessage }) 
   });
 
   const rawText = typeof response?.text === 'function' ? response.text() : response?.text;
-  return parseDualScriptResponse(rawText);
+  const parsed = parseDualScriptResponse(rawText);
+  return {
+    olchiki: parsed.olchiki,
+    roman: parsed.roman,
+    thinking: '',
+    model,
+  };
 }
 
-// Health & configuration status endpoint (never exposes secrets)
+// Health, active provider & model capabilities endpoint (never exposes secrets)
 app.get('/api/health', (_req, res) => {
-  const { provider, apiKey, model } = getProviderConfig();
+  const config = getProviderConfig();
   res.json({
     status: 'ok',
-    provider,
-    apiKeyConfigured: Boolean(apiKey),
-    modelConfigured: Boolean(model),
+    provider: config.provider,
+    apiKeyConfigured: Boolean(config.apiKey),
+    modelConfigured: Boolean(config.model),
+    defaultModel: config.model || '',
+    models: config.models,
+    supportsVision:
+      config.provider === 'gemini'
+        ? true
+        : Boolean(config.models.find((m) => m.id === config.model)?.supportsVision),
+    supportsThinking: config.provider === 'nvidia',
   });
 });
 
 // Main chat endpoint — AI providers are called strictly from the backend
 app.post('/api/chat', async (req, res) => {
-  const { provider, apiKey, model, baseUrl } = getProviderConfig();
+  const config = getProviderConfig();
 
-  if (!apiKey) {
+  if (!config.apiKey) {
     return res.status(503).json({
       code: 'MISSING_API_KEY',
-      provider,
+      provider: config.provider,
       message:
-        provider === 'nvidia'
+        config.provider === 'nvidia'
           ? 'Backend NVIDIA_API_KEY is not configured yet.'
           : 'Backend GEMINI_API_KEY is not configured yet.',
     });
   }
 
-  if (!model) {
+  if (!config.model) {
     return res.status(503).json({
       code: 'MISSING_MODEL',
-      provider,
+      provider: config.provider,
       message:
-        provider === 'nvidia'
+        config.provider === 'nvidia'
           ? 'Backend NVIDIA_MODEL is not configured yet.'
           : 'Backend GEMINI_MODEL is not configured yet.',
     });
@@ -284,23 +413,63 @@ app.post('/api/chat', async (req, res) => {
 
   const rawMessage = req.body?.message;
   const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+  const requestedModel = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
+  const enableThinking =
+    typeof req.body?.enableThinking === 'boolean'
+      ? req.body.enableThinking
+      : process.env.NVIDIA_ENABLE_THINKING !== 'false';
 
-  if (typeof rawMessage !== 'string' || !rawMessage.trim()) {
-    return res.status(400).json({
-      code: 'EMPTY_MESSAGE',
-      message: 'Please enter a message before sending.',
+  let image = null;
+  try {
+    image = validateImageDataUrl(req.body?.image);
+  } catch (err) {
+    return res.status(err.status || 400).json({
+      code: err.code || 'INVALID_IMAGE',
+      message: err.message,
     });
   }
 
-  const userMessage = rawMessage.trim();
-  if (userMessage.length > MAX_MESSAGE_LENGTH) {
+  const userMessage = typeof rawMessage === 'string' ? rawMessage.trim() : '';
+  if (!userMessage && !image) {
+    return res.status(400).json({
+      code: 'EMPTY_MESSAGE',
+      message: 'Please enter a message or attach an image before sending.',
+    });
+  }
+
+  const effectiveMessage =
+    userMessage || 'ᱱᱚᱶᱟ ᱪᱤᱛᱟᱹᱨ ᱨᱮ ᱪᱮᱫ ᱢᱮᱱᱟᱜᱼᱟ ᱞᱟᱹᱭ ᱢᱮ ᱾ (Describe what is in this image.)';
+
+  if (effectiveMessage.length > MAX_MESSAGE_LENGTH) {
     return res.status(400).json({
       code: 'MESSAGE_TOO_LONG',
       message: `Message exceeds the ${MAX_MESSAGE_LENGTH} character limit.`,
     });
   }
 
-  // Build sanitized multi-turn history
+  // Strictly allowlist user-selected Nemotron models
+  let activeModel = config.model;
+  let activeModelMeta = null;
+  if (config.provider === 'nvidia') {
+    if (requestedModel) {
+      const matched = config.models.find((m) => m.id === requestedModel);
+      if (matched) {
+        activeModel = matched.id;
+        activeModelMeta = matched;
+      }
+    } else {
+      activeModelMeta = config.models.find((m) => m.id === activeModel) || null;
+    }
+
+    if (image && activeModelMeta && !activeModelMeta.supportsVision) {
+      return res.status(400).json({
+        code: 'VISION_NOT_SUPPORTED',
+        message: 'The selected model does not support images. Switch to Super VL 120B to analyze images.',
+      });
+    }
+  }
+
+  // Build sanitized multi-turn history (text turns)
   const sanitizedHistory = rawHistory
     .slice(-MAX_HISTORY_TURNS)
     .filter(
@@ -317,20 +486,37 @@ app.post('/api/chat', async (req, res) => {
 
   try {
     const result =
-      provider === 'gemini'
-        ? await callGeminiChat({ apiKey, model, sanitizedHistory, userMessage })
-        : await callNvidiaChat({ apiKey, baseUrl, model, sanitizedHistory, userMessage });
+      config.provider === 'gemini'
+        ? await callGeminiChat({
+            apiKey: config.apiKey,
+            model: activeModel,
+            sanitizedHistory,
+            userMessage: effectiveMessage,
+            image,
+          })
+        : await callNvidiaChat({
+            apiKey: config.apiKey,
+            baseUrl: config.baseUrl,
+            model: activeModel,
+            sanitizedHistory,
+            userMessage: effectiveMessage,
+            image,
+            enableThinking,
+          });
 
     return res.json({
       olchiki: result.olchiki,
       roman: result.roman,
+      thinking: result.thinking || undefined,
+      model: result.model,
     });
   } catch (err) {
     // Log minimal diagnostic server-side without printing API keys
     const errMsg = String(err?.message || '');
     const status = Number(err?.status || err?.statusCode || 0);
     console.error('[api/chat error]', {
-      provider,
+      provider: config.provider,
+      model: activeModel,
       status: status || undefined,
       name: err?.name,
       message: errMsg.slice(0, 240),
@@ -357,14 +543,14 @@ app.post('/api/chat', async (req, res) => {
     if (status === 429 || /quota|rate.?limit|resource_exhausted/i.test(errMsg)) {
       return res.status(429).json({
         code: 'RATE_LIMITED',
-        message: 'Too many requests right now. Please wait a moment and try again.',
+        message: 'Too many requests right now (free API rate limit reached). Please wait a moment and try again.',
       });
     }
 
     if (status === 404 || /not found|model/i.test(errMsg)) {
       return res.status(502).json({
         code: 'MODEL_UNAVAILABLE',
-        message: 'The configured model is currently unavailable. Please check your environment settings.',
+        message: 'The selected model is currently unavailable. Try switching models or checking your API access.',
       });
     }
 
@@ -386,8 +572,14 @@ app.post('/api/chat', async (req, res) => {
   }
 });
 
-// Reject malformed JSON payloads cleanly
+// Reject malformed JSON or oversized payloads cleanly
 app.use((err, _req, res, next) => {
+  if (err?.type === 'entity.too.large') {
+    return res.status(413).json({
+      code: 'IMAGE_TOO_LARGE',
+      message: 'Uploaded image is too large. Please choose an image under 4 MB.',
+    });
+  }
   if (err?.type === 'entity.parse.failed') {
     return res.status(400).json({
       code: 'BAD_REQUEST',
@@ -418,6 +610,6 @@ app.use('/api/*', (_req, res) => {
 });
 
 app.listen(PORT, HOST, () => {
-  const { provider } = getProviderConfig();
-  console.log(`Server listening on http://localhost:${PORT} (provider: ${provider})`);
+  const { provider, model } = getProviderConfig();
+  console.log(`Server listening on http://localhost:${PORT} (provider: ${provider}, model: ${model || 'unset'})`);
 });

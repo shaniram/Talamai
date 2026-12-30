@@ -62,6 +62,14 @@ export const UI_TEXT = {
     space: { olchiki: 'ᱯᱷᱟᱸᱠ', roman: 'Space' },
     backspace: { olchiki: 'ᱢᱮᱴᱟᱣ', roman: 'Delete' },
     phoneticHints: { olchiki: 'ᱥᱟᱰᱮ ᱩᱫᱩᱜ', roman: 'Hints' },
+    attachImage: { olchiki: 'ᱪᱤᱛᱟᱹᱨ', roman: 'Attach image' },
+    removeImage: { olchiki: 'ᱚᱪᱚᱜ', roman: 'Remove image' },
+    stop: { olchiki: 'ᱛᱤᱸᱜᱩ', roman: 'Stop' },
+    thinkingMode: { olchiki: 'ᱩᱭᱦᱟᱹᱨ', roman: 'Thinking' },
+    showThinking: { olchiki: 'ᱩᱭᱦᱟᱹᱨ ᱧᱮᱞ ᱢᱮ', roman: 'Show thinking' },
+    hideThinking: { olchiki: 'ᱩᱭᱦᱟᱹᱨ ᱩᱠᱩ', roman: 'Hide thinking' },
+    modelSelect: { olchiki: 'ᱢᱚᱰᱮᱞ', roman: 'Model' },
+    visionOnlyHint: { olchiki: 'ᱪᱤᱛᱟᱹᱨ ᱞᱟᱹᱜᱤᱫ Super VL 120B ᱵᱟᱪᱷᱟᱣ ᱢᱮ', roman: 'Switch to Super VL 120B for images' },
   },
   keyboardTabs: {
     letters: { olchiki: 'ᱪᱤᱠᱤ (᱓᱐)', roman: 'Letters (30)' },
@@ -99,7 +107,7 @@ export const UI_TEXT = {
   errorMessages: {
     MISSING_API_KEY: {
       olchiki: 'ᱥᱟᱨᱵᱷᱟᱨ ᱨᱮ API ᱪᱟᱹᱵᱷᱤ ᱵᱟᱹᱱᱩᱜᱼᱟ ᱾ ᱫᱟᱭᱟ ᱠᱟᱛᱮ ᱥᱟᱯᱲᱟᱣ ᱢᱮ ᱾',
-      roman: 'The backend API key is missing. Please configure GEMINI_API_KEY (or NVIDIA_API_KEY) on the server.',
+      roman: 'The backend API key is missing. Please configure NVIDIA_API_KEY (or GEMINI_API_KEY) on the server.',
     },
     MISSING_MODEL: {
       olchiki: 'ᱥᱟᱨᱵᱷᱟᱨ ᱨᱮ ᱢᱚᱰᱮᱞ ᱧᱩᱛᱩᱢ ᱵᱟᱝ ᱥᱟᱡᱟᱣ ᱟᱠᱟᱱᱟ ᱾ ᱫᱟᱭᱟ ᱠᱟᱛᱮ ᱧᱮᱞ ᱢᱮ ᱾',
@@ -111,15 +119,27 @@ export const UI_TEXT = {
     },
     RATE_LIMITED: {
       olchiki: 'ᱱᱤᱛᱚᱜ ᱟᱹᱰᱤ ᱵᱟᱹᱲᱛᱤ ᱠᱩᱠᱞᱤ ᱪᱟᱞᱟᱜ ᱠᱟᱱᱟ ᱾ ᱠᱟᱹᱴᱤᱡ ᱛᱟᱭᱚᱢ ᱟᱨᱦᱚᱸ ᱪᱮᱥᱴᱟᱭ ᱢᱮ ᱾',
-      roman: 'Too many requests right now. Please wait a moment and try again.',
+      roman: 'Too many requests right now (free API rate limit). Please wait a moment and try again.',
     },
     MODEL_UNAVAILABLE: {
-      olchiki: 'ᱱᱚᱶᱟ ᱢᱚᱰᱮᱞ ᱱᱤᱛᱚᱜ ᱵᱟᱝ ᱧᱟᱢᱚᱜ ᱠᱟᱱᱟ ᱾ ᱫᱟᱭᱟ ᱠᱟᱛᱮ GEMINI_MODEL ᱧᱮᱞ ᱢᱮ ᱾',
-      roman: 'The configured model is unavailable. Please verify GEMINI_MODEL.',
+      olchiki: 'ᱱᱚᱶᱟ ᱢᱚᱰᱮᱞ ᱱᱤᱛᱚᱜ ᱵᱟᱝ ᱧᱟᱢᱚᱜ ᱠᱟᱱᱟ ᱾ ᱫᱟᱭᱟ ᱠᱟᱛᱮ ᱮᱴᱟᱜ ᱢᱚᱰᱮᱞ ᱵᱟᱪᱷᱟᱣ ᱢᱮ ᱾',
+      roman: 'The selected model is unavailable. Try switching models or checking your API access.',
     },
     INVALID_RESPONSE: {
       olchiki: 'ᱛᱮᱞᱟ ᱴᱷᱤᱠ ᱞᱮᱠᱟ ᱵᱟᱝ ᱦᱮᱡ ᱮᱱᱟ ᱾ ᱫᱟᱭᱟ ᱠᱟᱛᱮ ᱟᱨᱦᱚᱸ ᱠᱩᱠᱞᱤ ᱢᱮ ᱾',
       roman: 'The reply came back in an unexpected format. Please try again.',
+    },
+    IMAGE_TOO_LARGE: {
+      olchiki: 'ᱪᱤᱛᱟᱹᱨ ᱟᱹᱰᱤ ᱢᱟᱨᱟᱝ ᱜᱮᱭᱟ ᱾ ᱔ MB ᱠᱷᱚᱱ ᱠᱟᱹᱴᱤᱡ ᱪᱤᱛᱟᱹᱨ ᱵᱟᱪᱷᱟᱣ ᱢᱮ ᱾',
+      roman: 'The image is too large. Please choose an image under 4 MB.',
+    },
+    INVALID_IMAGE: {
+      olchiki: 'ᱱᱚᱶᱟ ᱪᱤᱛᱟᱹᱨ ᱵᱟᱝ ᱜᱟᱱᱚᱜᱼᱟ ᱾ PNG, JPEG, WebP ᱥᱮ GIF ᱵᱮᱵᱷᱟᱨ ᱢᱮ ᱾',
+      roman: 'Unsupported image format. Please use PNG, JPEG, WebP, or GIF.',
+    },
+    VISION_NOT_SUPPORTED: {
+      olchiki: 'ᱱᱚᱶᱟ ᱢᱚᱰᱮᱞ ᱪᱤᱛᱟᱹᱨ ᱵᱟᱭ ᱧᱮᱞ ᱫᱟᱲᱮᱭᱟᱜᱼᱟ ᱾ Super VL 120B ᱵᱟᱪᱷᱟᱣ ᱢᱮ ᱾',
+      roman: 'This model is text-only. Switch to Super VL 120B to ask about images.',
     },
     NETWORK_ERROR: {
       olchiki: 'ᱥᱟᱨᱵᱷᱟᱨ ᱥᱟᱶ ᱡᱚᱱᱚᱲ ᱵᱟᱝ ᱦᱩᱭ ᱮᱱᱟ ᱾ ᱤᱱᱴᱟᱨᱱᱮᱴ ᱧᱮᱞ ᱠᱟᱛᱮ ᱟᱨᱦᱚᱸ ᱪᱮᱥᱴᱟᱭ ᱢᱮ ᱾',

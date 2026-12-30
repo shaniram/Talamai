@@ -1,5 +1,15 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Send, Keyboard, AlertCircle, RefreshCw, Info } from 'lucide-react';
+import {
+  Send,
+  Square,
+  Keyboard,
+  ImagePlus,
+  Brain,
+  X,
+  AlertCircle,
+  RefreshCw,
+  Info,
+} from 'lucide-react';
 import { Header } from './components/Header.jsx';
 import { WelcomeScreen } from './components/WelcomeScreen.jsx';
 import { MessageBubble } from './components/MessageBubble.jsx';
@@ -8,12 +18,16 @@ import { ThinkingGlyphs } from './components/SantalMotifs.jsx';
 import { UI_TEXT, TEXT_SIZES } from './data/i18n.js';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB
+const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 
 const STORAGE_KEYS = {
   theme: 'talamai-theme',
   displayMode: 'talamai-display-mode',
   textSize: 'talamai-text-size',
   kbHints: 'talamai-kb-hints',
+  enableThinking: 'talamai-thinking',
+  selectedModel: 'talamai-model',
 };
 
 function getInitialTheme() {
@@ -48,35 +62,54 @@ function getInitialTextSize() {
   return 1; // Medium
 }
 
-function getInitialKbHints() {
+function getInitialBool(key, fallback) {
   try {
-    const saved = localStorage.getItem(STORAGE_KEYS.kbHints);
+    const saved = localStorage.getItem(key);
+    if (saved === 'true') return true;
     if (saved === 'false') return false;
   } catch {
     // ignore storage errors
   }
-  return true;
+  return fallback;
+}
+
+function getInitialModel() {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.selectedModel) || '';
+  } catch {
+    return '';
+  }
 }
 
 export default function App() {
   const [theme, setTheme] = useState(getInitialTheme);
   const [displayMode, setDisplayMode] = useState(getInitialDisplayMode);
   const [textSizeIndex, setTextSizeIndex] = useState(getInitialTextSize);
-  const [kbHints, setKbHints] = useState(getInitialKbHints);
+  const [kbHints, setKbHints] = useState(() => getInitialBool(STORAGE_KEYS.kbHints, true));
+  const [enableThinking, setEnableThinking] = useState(() =>
+    getInitialBool(STORAGE_KEYS.enableThinking, true)
+  );
+  const [selectedModel, setSelectedModel] = useState(getInitialModel);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
 
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
+  const [attachedImage, setAttachedImage] = useState(null); // { dataUrl, name }
   const [isLoading, setIsLoading] = useState(false);
-  const [errorState, setErrorState] = useState(null); // { code, lastPrompt }
+  const [errorState, setErrorState] = useState(null); // { code, lastPrompt, lastImage }
   const [health, setHealth] = useState({
     checked: false,
     provider: 'nvidia',
     apiKeyConfigured: true,
     modelConfigured: true,
+    defaultModel: '',
+    models: [],
+    supportsVision: true,
+    supportsThinking: true,
   });
 
   const textareaRef = useRef(null);
+  const fileInputRef = useRef(null);
   const messagesEndRef = useRef(null);
   const abortControllerRef = useRef(null);
 
@@ -90,7 +123,6 @@ export default function App() {
     }
   }, [theme]);
 
-  // Sync display mode
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEYS.displayMode, displayMode);
@@ -99,7 +131,6 @@ export default function App() {
     }
   }, [displayMode]);
 
-  // Sync adjustable font scale CSS custom property
   useEffect(() => {
     const scale = TEXT_SIZES[textSizeIndex]?.scale ?? 1;
     document.documentElement.style.setProperty('--chat-scale', String(scale));
@@ -110,7 +141,6 @@ export default function App() {
     }
   }, [textSizeIndex]);
 
-  // Sync keyboard hint preference
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEYS.kbHints, String(kbHints));
@@ -119,23 +149,51 @@ export default function App() {
     }
   }, [kbHints]);
 
-  // Check backend configuration status on mount
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.enableThinking, String(enableThinking));
+    } catch {
+      // ignore
+    }
+  }, [enableThinking]);
+
+  useEffect(() => {
+    if (!selectedModel) return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.selectedModel, selectedModel);
+    } catch {
+      // ignore
+    }
+  }, [selectedModel]);
+
+  // Fetch backend provider, model list, and capabilities
   useEffect(() => {
     let active = true;
     fetch(`${API_BASE}/api/health`)
       .then((res) => res.json())
       .then((data) => {
         if (!active) return;
+        const models = Array.isArray(data?.models) ? data.models : [];
+        const defaultModel = data?.defaultModel || '';
         setHealth({
           checked: true,
           provider: data?.provider || 'nvidia',
           apiKeyConfigured: Boolean(data?.apiKeyConfigured),
           modelConfigured: Boolean(data?.modelConfigured),
+          defaultModel,
+          models,
+          supportsVision: Boolean(data?.supportsVision),
+          supportsThinking: Boolean(data?.supportsThinking),
         });
+        if (models.length > 0) {
+          setSelectedModel((prev) =>
+            models.some((m) => m.id === prev) ? prev : defaultModel || models[0].id
+          );
+        }
       })
       .catch(() => {
         if (!active) return;
-        setHealth({ checked: true, provider: 'nvidia', apiKeyConfigured: true, modelConfigured: true });
+        setHealth((prev) => ({ ...prev, checked: true }));
       });
     return () => {
       active = false;
@@ -149,7 +207,7 @@ export default function App() {
     }
   }, [messages, isLoading, errorState]);
 
-  // Auto-resize textarea smoothly
+  // Auto-resize textarea
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -157,28 +215,99 @@ export default function App() {
     el.style.height = `${Math.min(el.scrollHeight, 150)}px`;
   }, [input]);
 
+  const activeModelMeta =
+    health.models.find((m) => m.id === selectedModel) || health.models[0] || null;
+  const canAttachImage =
+    health.provider === 'gemini'
+      ? health.supportsVision
+      : activeModelMeta
+        ? Boolean(activeModelMeta.supportsVision)
+        : health.supportsVision;
+
+  // Validate and read an image file into a base64 data URL
+  const handleImageFile = useCallback((file) => {
+    if (!file) return;
+    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+      setErrorState({ code: 'INVALID_IMAGE', lastPrompt: '', lastImage: null });
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      setErrorState({ code: 'IMAGE_TOO_LARGE', lastPrompt: '', lastImage: null });
+      return;
+    }
+    setErrorState(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setAttachedImage({ dataUrl: reader.result, name: file.name || 'image' });
+      }
+    };
+    reader.readAsDataURL(file);
+  }, []);
+
+  const handleFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (file) handleImageFile(file);
+    e.target.value = '';
+  };
+
+  // Allow pasting screenshots directly into the composer
+  const handlePaste = (e) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.type.startsWith('image/')) {
+        if (!canAttachImage) {
+          e.preventDefault();
+          setErrorState({ code: 'VISION_NOT_SUPPORTED', lastPrompt: '', lastImage: null });
+          return;
+        }
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          handleImageFile(file);
+        }
+        return;
+      }
+    }
+  };
+
   // Send message to backend
   const sendMessage = useCallback(
-    async (rawText, { isRetry = false } = {}) => {
+    async (rawText, { isRetry = false, imageOverride = undefined } = {}) => {
       const text = rawText.trim();
-      if (!text || isLoading) return;
+      const imageObj = imageOverride !== undefined ? imageOverride : isRetry ? null : attachedImage;
+      if ((!text && !imageObj) || isLoading) return;
+
+      if (imageObj && !canAttachImage) {
+        setErrorState({ code: 'VISION_NOT_SUPPORTED', lastPrompt: text, lastImage: imageObj });
+        return;
+      }
 
       setErrorState(null);
 
-      // Build history; when retrying, exclude the trailing user message already added
-      const historyPayload = messages.map((msg) => ({
-        role: msg.role === 'user' ? 'user' : 'model',
-        text: msg.role === 'user' ? msg.text : JSON.stringify({ olchiki: msg.olchiki, roman: msg.roman }),
-      }));
+      // Build text history; when retrying, exclude the trailing user message already appended
+      const historyPayload = messages
+        .filter((msg) => msg.role === 'assistant' || (msg.role === 'user' && msg.text))
+        .map((msg) => ({
+          role: msg.role === 'user' ? 'user' : 'model',
+          text:
+            msg.role === 'user'
+              ? msg.text
+              : JSON.stringify({ olchiki: msg.olchiki, roman: msg.roman }),
+        }));
 
       if (!isRetry) {
         const userMsg = {
           id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           role: 'user',
           text,
+          image: imageObj?.dataUrl || null,
+          imageName: imageObj?.name || null,
         };
         setMessages((prev) => [...prev, userMsg]);
         setInput('');
+        setAttachedImage(null);
       }
 
       setIsLoading(true);
@@ -186,13 +315,22 @@ export default function App() {
       abortControllerRef.current = controller;
 
       try {
+        const payload = {
+          message: text,
+          history: isRetry ? historyPayload.slice(0, -1) : historyPayload,
+        };
+        if (imageObj?.dataUrl) {
+          payload.image = imageObj.dataUrl;
+        }
+        if (health.provider === 'nvidia' && selectedModel) {
+          payload.model = selectedModel;
+          payload.enableThinking = enableThinking;
+        }
+
         const response = await fetch(`${API_BASE}/api/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message: text,
-            history: isRetry ? historyPayload.slice(0, -1) : historyPayload,
-          }),
+          body: JSON.stringify(payload),
           signal: controller.signal,
         });
 
@@ -207,6 +345,7 @@ export default function App() {
           setErrorState({
             code: data?.code || 'DEFAULT',
             lastPrompt: text,
+            lastImage: imageObj || null,
           });
           return;
         }
@@ -215,6 +354,7 @@ export default function App() {
           setErrorState({
             code: 'INVALID_RESPONSE',
             lastPrompt: text,
+            lastImage: imageObj || null,
           });
           return;
         }
@@ -224,6 +364,8 @@ export default function App() {
           role: 'assistant',
           olchiki: data.olchiki,
           roman: data.roman,
+          thinking: data.thinking || '',
+          model: data.model || selectedModel || '',
         };
 
         setMessages((prev) => [...prev, assistantMsg]);
@@ -232,6 +374,7 @@ export default function App() {
         setErrorState({
           code: 'NETWORK_ERROR',
           lastPrompt: text,
+          lastImage: imageObj || null,
         });
       } finally {
         setIsLoading(false);
@@ -239,12 +382,28 @@ export default function App() {
         textareaRef.current?.focus();
       }
     },
-    [isLoading, messages]
+    [
+      isLoading,
+      messages,
+      attachedImage,
+      canAttachImage,
+      health.provider,
+      selectedModel,
+      enableThinking,
+    ]
   );
+
+  const handleStopGenerating = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsLoading(false);
+  }, []);
 
   const handleSubmit = (e) => {
     e?.preventDefault();
-    if (!input.trim() || isLoading) return;
+    if ((!input.trim() && !attachedImage) || isLoading) return;
     sendMessage(input);
   };
 
@@ -311,6 +470,7 @@ export default function App() {
     }
     setMessages([]);
     setErrorState(null);
+    setAttachedImage(null);
     setIsLoading(false);
     textareaRef.current?.focus();
   }, []);
@@ -320,6 +480,7 @@ export default function App() {
     : null;
 
   const needsSetup = health.checked && (!health.apiKeyConfigured || !health.modelConfigured);
+  const canSend = Boolean(input.trim() || attachedImage) && !isLoading;
 
   return (
     <div className="app-shell">
@@ -395,15 +556,22 @@ export default function App() {
                   <p className="error-roman">{activeError.roman}</p>
                 </div>
               </div>
-              <button
-                id="retry-btn"
-                type="button"
-                className="retry-btn"
-                onClick={() => sendMessage(errorState.lastPrompt, { isRetry: true })}
-              >
-                <RefreshCw size={14} />
-                <span>{UI_TEXT.controls.retry.roman}</span>
-              </button>
+              {errorState.lastPrompt || errorState.lastImage ? (
+                <button
+                  id="retry-btn"
+                  type="button"
+                  className="retry-btn"
+                  onClick={() =>
+                    sendMessage(errorState.lastPrompt, {
+                      isRetry: true,
+                      imageOverride: errorState.lastImage,
+                    })
+                  }
+                >
+                  <RefreshCw size={14} />
+                  <span>{UI_TEXT.controls.retry.roman}</span>
+                </button>
+              ) : null}
             </div>
           )}
 
@@ -421,8 +589,75 @@ export default function App() {
             onSend={handleSubmit}
             showHints={kbHints}
             onToggleHints={() => setKbHints((h) => !h)}
-            canSend={Boolean(input.trim()) && !isLoading}
+            canSend={canSend}
           />
+
+          {/* Compact model & thinking controls for Nemotron */}
+          {(health.models.length > 0 || health.supportsThinking) && (
+            <div className="composer-toolbar" aria-label="Model options">
+              {health.models.length > 0 && (
+                <div className="model-picker" role="radiogroup" aria-label="Select Nemotron model">
+                  {health.models.map((m) => (
+                    <button
+                      key={m.id}
+                      id={`model-${m.label.toLowerCase().replace(/\s+/g, '-')}`}
+                      type="button"
+                      role="radio"
+                      aria-checked={selectedModel === m.id}
+                      className={`model-pill ${selectedModel === m.id ? 'active' : ''}`}
+                      onClick={() => {
+                        setSelectedModel(m.id);
+                        if (!m.supportsVision && attachedImage) {
+                          setAttachedImage(null);
+                        }
+                      }}
+                      title={m.description}
+                    >
+                      <span>{m.label}</span>
+                      <span className="model-pill-desc">{m.description}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {health.supportsThinking && (
+                <button
+                  id="thinking-toggle-btn"
+                  type="button"
+                  className={`thinking-pill ${enableThinking ? 'active' : ''}`}
+                  onClick={() => setEnableThinking((v) => !v)}
+                  aria-pressed={enableThinking}
+                  title="Toggle step-by-step reasoning"
+                >
+                  <Brain size={13} aria-hidden="true" />
+                  <span className="font-olchiki">{UI_TEXT.controls.thinkingMode.olchiki}</span>
+                  <span className="thinking-pill-state">{enableThinking ? 'On' : 'Off'}</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Attached image preview */}
+          {attachedImage && (
+            <div className="attachment-preview" aria-label="Attached image preview">
+              <img
+                src={attachedImage.dataUrl}
+                alt={attachedImage.name}
+                className="attachment-thumb"
+              />
+              <span className="attachment-name">{attachedImage.name}</span>
+              <button
+                id="remove-image-btn"
+                type="button"
+                className="attachment-remove"
+                onClick={() => setAttachedImage(null)}
+                aria-label="Remove attached image"
+                title={UI_TEXT.controls.removeImage.roman}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
 
           <form className="composer-form" onSubmit={handleSubmit}>
             <button
@@ -438,6 +673,35 @@ export default function App() {
               <Keyboard size={18} />
             </button>
 
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              onChange={handleFileChange}
+              className="visually-hidden"
+              aria-hidden="true"
+              tabIndex={-1}
+            />
+            <button
+              id="attach-image-btn"
+              type="button"
+              className={`kb-toggle-btn ${attachedImage ? 'active' : ''}`}
+              onClick={() => fileInputRef.current?.click()}
+              disabled={!canAttachImage || isLoading}
+              aria-label={
+                canAttachImage
+                  ? 'Attach an image'
+                  : 'Image upload requires Super VL 120B model'
+              }
+              title={
+                canAttachImage
+                  ? `${UI_TEXT.controls.attachImage.olchiki} · ${UI_TEXT.controls.attachImage.roman}`
+                  : UI_TEXT.controls.visionOnlyHint.roman
+              }
+            >
+              <ImagePlus size={18} />
+            </button>
+
             <textarea
               id="message-input"
               ref={textareaRef}
@@ -446,23 +710,38 @@ export default function App() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
               placeholder={`${UI_TEXT.placeholder.olchiki}  ${UI_TEXT.placeholder.roman}`}
               aria-label="Message input (Santali, English, Bengali, or Hindi)"
               maxLength={4000}
               disabled={isLoading}
             />
 
-            <button
-              id="send-btn"
-              type="submit"
-              className="send-btn"
-              disabled={!input.trim() || isLoading}
-              aria-label="Send message"
-              title={`${UI_TEXT.controls.send.olchiki} · ${UI_TEXT.controls.send.roman}`}
-            >
-              <span className="send-label-text font-olchiki">{UI_TEXT.controls.send.olchiki}</span>
-              <Send size={16} />
-            </button>
+            {isLoading ? (
+              <button
+                id="stop-btn"
+                type="button"
+                className="send-btn stop-btn"
+                onClick={handleStopGenerating}
+                aria-label="Stop generating"
+                title={`${UI_TEXT.controls.stop.olchiki} · ${UI_TEXT.controls.stop.roman}`}
+              >
+                <span className="send-label-text font-olchiki">{UI_TEXT.controls.stop.olchiki}</span>
+                <Square size={14} fill="currentColor" />
+              </button>
+            ) : (
+              <button
+                id="send-btn"
+                type="submit"
+                className="send-btn"
+                disabled={!canSend}
+                aria-label="Send message"
+                title={`${UI_TEXT.controls.send.olchiki} · ${UI_TEXT.controls.send.roman}`}
+              >
+                <span className="send-label-text font-olchiki">{UI_TEXT.controls.send.olchiki}</span>
+                <Send size={16} />
+              </button>
+            )}
           </form>
 
           <p className="footer-note">
